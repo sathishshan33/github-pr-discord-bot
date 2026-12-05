@@ -9,7 +9,7 @@ import {
   ApplicationIntegrationType,
 } from 'discord.js';
 import { GuildRuntimeConfig, GuildService } from '../services/guild-service';
-import { buildPrConfirmationCard } from '../interactions/modal-handler';
+import { createAndAnnouncePullRequest } from '../interactions/modal-handler';
 
 export const prCommand = {
   data: new SlashCommandBuilder()
@@ -98,41 +98,23 @@ export const prCommand = {
     }
 
     const gitHubService = await guildService.getUserGitHubService(interaction.user.id);
-
-    // 3. Pre-flight check: verify branch has changes compared to target branch
-    if (gitHubService) {
-      const check = await gitHubService.compareBranchWithBase(
-        repoConfig.owner,
-        repoConfig.repo,
-        branchConfig.branchName,
-        branchConfig.targetBranch
-      );
-
-      if (!check.hasChanges) {
-        const reason =
-          check.errorMessage ||
-          `Branch \`${branchConfig.branchName}\` has 0 commits ahead of target branch \`${branchConfig.targetBranch}\` (no file changes).`;
-        await interaction.reply({
-          content: `⚠️ **Cannot create Pull Request:**\n${reason}\n\nPlease commit and push changes before creating a PR.`,
-          ephemeral: true,
-        });
-        return;
-      }
+    if (!gitHubService) {
+      await interaction.reply({
+        content: `❌ Personal GitHub token not found. Please run \`/set-token\` to connect your account.`,
+        ephemeral: true,
+      });
+      return;
     }
 
-    const card = buildPrConfirmationCard(
-      {
-        ...repoConfig,
-        targetBranch: branchConfig.targetBranch,
-      },
-      branchConfig.branchName,
-      guildConfig.channelId
-    );
+    await interaction.deferReply({ ephemeral: true });
 
-    await interaction.reply({
-      embeds: [card.embed],
-      components: card.components,
-      ephemeral: true,
+    await createAndAnnouncePullRequest({
+      interaction,
+      guildConfig,
+      repoConfig,
+      branchName: branchConfig.branchName,
+      targetBranch: branchConfig.targetBranch,
+      gitHubService,
     });
   },
 };

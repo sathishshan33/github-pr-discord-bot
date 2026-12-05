@@ -1,6 +1,8 @@
 import {
   ButtonInteraction,
   ModalSubmitInteraction,
+  ChatInputCommandInteraction,
+  StringSelectMenuInteraction,
   ModalBuilder,
   TextInputBuilder,
   TextInputStyle,
@@ -11,6 +13,137 @@ import {
 } from 'discord.js';
 import { RepoConfig } from '../config';
 import { GuildRuntimeConfig, GuildService } from '../services/guild-service';
+import { GitHubService } from '../services/github';
+
+export interface CreateAndAnnouncePrParams {
+  interaction: ChatInputCommandInteraction | StringSelectMenuInteraction | ModalSubmitInteraction;
+  guildConfig: GuildRuntimeConfig;
+  repoConfig: RepoConfig;
+  branchName: string;
+  targetBranch: string;
+  gitHubService: GitHubService;
+  title?: string;
+  description?: string;
+}
+
+/**
+ * Verify branch changes, create a Pull Request (or return existing PR link if already open),
+ * announce in the configured channel, and update the deferred interaction reply.
+ */
+export async function createAndAnnouncePullRequest({
+  interaction,
+  guildConfig,
+  repoConfig,
+  branchName,
+  targetBranch,
+  gitHubService,
+  title,
+  description,
+}: CreateAndAnnouncePrParams): Promise<void> {
+  const prTitle = (title && title.trim()) || `Merge ${branchName} into ${targetBranch}`;
+  const prDescription = description?.trim() || '';
+
+  try {
+    const check = await gitHubService.compareBranchWithBase(
+      repoConfig.owner,
+      repoConfig.repo,
+      branchName,
+      targetBranch
+    );
+
+    if (!check.hasChanges) {
+      const reason =
+        check.errorMessage ||
+        `Branch \`${branchName}\` has 0 commits ahead of target branch \`${targetBranch}\`.`;
+      await interaction.editReply({
+        content: `⚠️ **Cannot create Pull Request:**\n${reason}\n\nNo changes were found to merge into \`${targetBranch}\`.`,
+        embeds: [],
+        components: [],
+      });
+      return;
+    }
+
+    const prResult = await gitHubService.createPullRequest({
+      owner: repoConfig.owner,
+      repo: repoConfig.repo,
+      head: branchName,
+      base: targetBranch,
+      title: prTitle,
+      body: prDescription
+        ? `${prDescription}\n\n---\n*Created via Discord Bot by @${interaction.user.username}*`
+        : `*Created via Discord Bot by @${interaction.user.username}*`,
+    });
+
+    const publicEmbed = new EmbedBuilder()
+      .setTitle(`🚀 New Pull Request: #${prResult.number} ${prResult.title}`)
+      .setURL(prResult.htmlUrl)
+      .setColor(0x238636) // GitHub green
+      .setDescription(prDescription || '*No description provided.*')
+      .addFields(
+        { name: 'Repository', value: `[${repoConfig.fullName}](https://github.com/${repoConfig.fullName})`, inline: true },
+        { name: 'Branches', value: `\`${branchName}\` ➔ \`${targetBranch}\``, inline: true },
+        { name: 'Author', value: `${interaction.user}`, inline: true }
+      )
+      .setFooter({ text: `GitHub Pull Request #${prResult.number} • Status: ${prResult.state.toUpperCase()}` })
+      .setTimestamp();
+
+    const notificationPayload = {
+      content: `📢 **${interaction.user}** opened a new pull request: ${prResult.htmlUrl}`,
+      embeds: [publicEmbed],
+    };
+
+    const targetChannelId = guildConfig.channelId || interaction.channelId;
+    let channelAnnounced = false;
+
+    if (targetChannelId) {
+      try {
+        const channel = await interaction.client.channels.fetch(targetChannelId);
+        if (channel && channel.isTextBased() && 'send' in channel) {
+          await (channel as any).send(notificationPayload);
+          channelAnnounced = true;
+        }
+      } catch (notifyErr: any) {
+        console.error(`[Notification Error] Failed to send public PR message to channel ${targetChannelId}:`, notifyErr);
+      }
+    }
+
+    const channelMention = targetChannelId ? `<#${targetChannelId}>` : 'the channel';
+    let replyContent = `🎉 Successfully created Pull Request **#${prResult.number}** under your GitHub account!\n🔗 ${prResult.htmlUrl}`;
+    if (channelAnnounced) {
+      replyContent += `\n\n📢 Announced in ${channelMention} so all team members can see it!`;
+    }
+
+    await interaction.editReply({
+      content: replyContent,
+      embeds: [],
+      components: [],
+    });
+  } catch (err: any) {
+    console.error('[PR Creation Error]:', err);
+
+    const existingPr = await gitHubService.findExistingPullRequest(
+      repoConfig.owner,
+      repoConfig.repo,
+      branchName,
+      targetBranch
+    );
+
+    if (existingPr) {
+      await interaction.editReply({
+        content: `ℹ️ A Pull Request already exists for \`${branchName}\` ➔ \`${targetBranch}\`:\n🔗 **#${existingPr.number} ${existingPr.title}**\n${existingPr.htmlUrl}`,
+        embeds: [],
+        components: [],
+      });
+      return;
+    }
+
+    await interaction.editReply({
+      content: `❌ **Failed to create Pull Request on GitHub:**\n\`${err.message || 'Unknown error'}\`\n\nPlease verify that your branch \`${branchName}\` exists remotely on GitHub and has changes compared to \`${targetBranch}\`.`,
+      embeds: [],
+      components: [],
+    });
+  }
+}
 
 export function buildPrConfirmationCard(
   repoConfig: RepoConfig,
@@ -203,85 +336,14 @@ export async function handlePrModalSubmit(
   // Defer reply ephemerally while checking diff and creating PR
   await interaction.deferReply({ ephemeral: true });
 
-  try {
-    // Secondary check: ensure branch has changes before opening PR
-    const check = await gitHubService.compareBranchWithBase(
-      repoConfig.owner,
-      repoConfig.repo,
-      branchConfig.branchName,
-      branchConfig.targetBranch
-    );
-
-    if (!check.hasChanges) {
-      const reason =
-        check.errorMessage ||
-        `Branch \`${branchConfig.branchName}\` has 0 commits ahead of target branch \`${branchConfig.targetBranch}\`.`;
-      await interaction.editReply({
-        content: `⚠️ **Cannot create Pull Request:**\n${reason}\n\nNo changes were found to merge into \`${branchConfig.targetBranch}\`.`,
-      });
-      return;
-    }
-
-    const prResult = await gitHubService.createPullRequest({
-      owner: repoConfig.owner,
-      repo: repoConfig.repo,
-      head: branchConfig.branchName,
-      base: branchConfig.targetBranch,
-      title,
-      body: description
-        ? `${description}\n\n---\n*Created via Discord Bot by @${interaction.user.username}*`
-        : `*Created via Discord Bot by @${interaction.user.username}*`,
-    });
-
-    // Public PR Embed to share in configured channel
-    const publicEmbed = new EmbedBuilder()
-      .setTitle(`🚀 New Pull Request: #${prResult.number} ${prResult.title}`)
-      .setURL(prResult.htmlUrl)
-      .setColor(0x238636) // GitHub green
-      .setDescription(description || '*No description provided.*')
-      .addFields(
-        { name: 'Repository', value: `[${repoConfig.fullName}](https://github.com/${repoConfig.fullName})`, inline: true },
-        { name: 'Branches', value: `\`${branchConfig.branchName}\` ➔ \`${branchConfig.targetBranch}\``, inline: true },
-        { name: 'Author', value: `${interaction.user}`, inline: true }
-      )
-      .setFooter({ text: `GitHub Pull Request #${prResult.number} • Status: ${prResult.state.toUpperCase()}` })
-      .setTimestamp();
-
-    const notificationPayload = {
-      content: `📢 **${interaction.user}** opened a new pull request: ${prResult.htmlUrl}`,
-      embeds: [publicEmbed],
-    };
-
-    // Send normal public message into the configured working channel so everyone can see the link
-    const targetChannelId = guildConfig.channelId || interaction.channelId;
-    let channelAnnounced = false;
-
-    if (targetChannelId) {
-      try {
-        const channel = await interaction.client.channels.fetch(targetChannelId);
-        if (channel && channel.isTextBased() && 'send' in channel) {
-          await (channel as any).send(notificationPayload);
-          channelAnnounced = true;
-        }
-      } catch (notifyErr: any) {
-        console.error(`[Notification Error] Failed to send public PR message to channel ${targetChannelId}:`, notifyErr);
-      }
-    }
-
-    // Confirmation reply to the author
-    const channelMention = targetChannelId ? `<#${targetChannelId}>` : 'the channel';
-    let replyContent = `🎉 Successfully created Pull Request **#${prResult.number}** under your GitHub account!\n🔗 ${prResult.htmlUrl}`;
-    if (channelAnnounced) {
-      replyContent += `\n\n📢 Announced in ${channelMention} so all team members can see it!`;
-    }
-
-    await interaction.editReply({
-      content: replyContent,
-    });
-  } catch (err: any) {
-    console.error('[PR Creation Error]:', err);
-    await interaction.editReply({
-      content: `❌ **Failed to create Pull Request on GitHub:**\n\`${err.message || 'Unknown error'}\`\n\nPlease verify that your branch \`${branchConfig.branchName}\` exists remotely on GitHub and has changes compared to \`${branchConfig.targetBranch}\`.`,
-    });
-  }
+  await createAndAnnouncePullRequest({
+    interaction,
+    guildConfig,
+    repoConfig,
+    branchName: branchConfig.branchName,
+    targetBranch: branchConfig.targetBranch,
+    gitHubService,
+    title,
+    description,
+  });
 }

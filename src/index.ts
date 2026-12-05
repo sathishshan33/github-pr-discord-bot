@@ -18,6 +18,7 @@ import { menuCommand } from './commands/menu';
 import { setBranchCommand } from './commands/set-branch';
 import { myBranchesCommand } from './commands/my-branches';
 import { prCommand } from './commands/pr';
+import { cleanCommand } from './commands/clean';
 import {
   handlePrButtonInteraction,
   handlePrModalSubmit,
@@ -201,6 +202,8 @@ client.on(Events.InteractionCreate, async (interaction: Interaction) => {
         await myBranchesCommand.execute(interaction, guildConfig, guildService);
       } else if (commandName === 'pr') {
         await prCommand.execute(interaction, guildConfig, guildService);
+      } else if (commandName === 'clean') {
+        await cleanCommand.execute(interaction);
       }
       return;
     }

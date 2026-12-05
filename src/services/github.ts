@@ -174,4 +174,39 @@ export class GitHubService {
       throw new Error(detailedMsg);
     }
   }
+
+  /**
+   * Look up an existing open Pull Request for the given head and base branches
+   */
+  public async findExistingPullRequest(
+    owner: string,
+    repo: string,
+    head: string,
+    base: string
+  ): Promise<PRResult | null> {
+    try {
+      const headRef = head.includes(':') ? head : `${owner}:${head}`;
+      const res = await this.octokit.rest.pulls.list({
+        owner,
+        repo,
+        state: 'open',
+        head: headRef,
+        base,
+        per_page: 1,
+      });
+
+      const existing = res.data[0];
+      if (!existing) return null;
+
+      return {
+        htmlUrl: existing.html_url,
+        number: existing.number,
+        title: existing.title,
+        state: existing.state,
+      };
+    } catch (err: any) {
+      console.error(`[GitHubService] Error looking up existing PR for ${owner}/${repo}:`, err.message || err);
+      return null;
+    }
+  }
 }

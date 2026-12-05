@@ -12,6 +12,7 @@ import { menuCommand } from '../src/commands/menu';
 import { setBranchCommand } from '../src/commands/set-branch';
 import { myBranchesCommand } from '../src/commands/my-branches';
 import { prCommand } from '../src/commands/pr';
+import { cleanCommand } from '../src/commands/clean';
 
 async function runTests() {
   console.log('🧪 Starting Discord GitHub PR Bot Multi-Tenant & User-Wise Test Suite...\n');
@@ -131,6 +132,43 @@ async function runTests() {
     console.log('  ✅ Branch diff comparison correctly detects changes ahead of target branch.');
   }
 
+  // Test 4b: GitHubService findExistingPullRequest simulation
+  console.log('\nTest 4b: GitHubService findExistingPullRequest simulation');
+  {
+    const cacheService = new UserCacheService();
+    const gitHubService = new GitHubService('', cacheService);
+    const octokitAny = (gitHubService as any).octokit;
+
+    octokitAny.rest.pulls.list = async (params: any) => {
+      if (params.head === 'owner:feature/existing' && params.base === 'QA') {
+        return {
+          data: [
+            {
+              html_url: 'https://github.com/owner/repo/pull/42',
+              number: 42,
+              title: 'Merge feature/existing into QA',
+              state: 'open',
+            },
+          ],
+        };
+      }
+      return { data: [] };
+    };
+
+    const found = await gitHubService.findExistingPullRequest('owner', 'repo', 'feature/existing', 'QA');
+    assert.deepStrictEqual(found, {
+      htmlUrl: 'https://github.com/owner/repo/pull/42',
+      number: 42,
+      title: 'Merge feature/existing into QA',
+      state: 'open',
+    });
+
+    const notFound = await gitHubService.findExistingPullRequest('owner', 'repo', 'feature/new', 'QA');
+    assert.strictEqual(notFound, null);
+
+    console.log('  ✅ Existing PR lookup returns matching open PR or null.');
+  }
+
   // Test 5: Public Channel Announcement Embed Card
   console.log('\nTest 5: buildPrConfirmationCard channel announcement');
   {
@@ -223,7 +261,11 @@ async function runTests() {
     const prJson = prCommand.data.toJSON();
     assert.strictEqual(prJson.name, 'pr');
 
-    console.log('  ✅ All 7 Slash Commands schema and options validated.');
+    const cleanJson = cleanCommand.data.toJSON();
+    assert.strictEqual(cleanJson.name, 'clean');
+    assert.strictEqual(cleanJson.options?.length, 1);
+
+    console.log('  ✅ All 8 Slash Commands schema and options validated.');
   }
 
   // Test 8: Bot Invite URL Generator

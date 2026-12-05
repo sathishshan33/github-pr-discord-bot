@@ -7,6 +7,7 @@ import { menuCommand } from './commands/menu';
 import { setBranchCommand } from './commands/set-branch';
 import { myBranchesCommand } from './commands/my-branches';
 import { prCommand } from './commands/pr';
+import { cleanCommand } from './commands/clean';
 
 const config = loadConfig();
 
@@ -23,6 +24,7 @@ const commands = [
   setBranchCommand.data.toJSON(),
   myBranchesCommand.data.toJSON(),
   prCommand.data.toJSON(),
+  cleanCommand.data.toJSON(),
 ];
 
 const rest = new REST({ version: '10' }).setToken(config.discordToken);

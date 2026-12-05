@@ -13,7 +13,7 @@ import {
   TextInputStyle,
 } from 'discord.js';
 import { GuildRuntimeConfig, GuildService } from '../services/guild-service';
-import { buildPrConfirmationCard } from './modal-handler';
+import { createAndAnnouncePullRequest } from './modal-handler';
 import { buildSetTokenModal } from '../commands/set-token';
 
 export function buildDmDashboardEmbed(userUsername: string, guildConfig: GuildRuntimeConfig) {
@@ -332,42 +332,24 @@ export async function handleDmSelectMenu(
     }
 
     const userGitHubService = await guildService.getUserGitHubService(user.id);
-
-    // If GitHubService is available, verify branch changes
-    if (userGitHubService) {
-      const check = await userGitHubService.compareBranchWithBase(
-        repoConfig.owner,
-        repoConfig.repo,
-        branchConfig.branchName,
-        branchConfig.targetBranch
-      );
-
-      if (!check.hasChanges) {
-        const reason =
-          check.errorMessage ||
-          `Branch \`${branchConfig.branchName}\` has 0 commits ahead of target branch \`${branchConfig.targetBranch}\` (no file changes).`;
-        await interaction.update({
-          content: `⚠️ **Cannot create Pull Request:**\n${reason}\n\nPlease push your commits to \`${branchConfig.branchName}\` before creating a PR.`,
-          embeds: [],
-          components: [],
-        });
-        return;
-      }
+    if (!userGitHubService) {
+      await interaction.update({
+        content: `❌ Personal GitHub token not found. Please run \`/set-token\` to connect your account.`,
+        embeds: [],
+        components: [],
+      });
+      return;
     }
 
-    const card = buildPrConfirmationCard(
-      {
-        ...repoConfig,
-        targetBranch: branchConfig.targetBranch,
-      },
-      branchConfig.branchName,
-      guildConfig.channelId
-    );
+    await interaction.deferUpdate();
 
-    await interaction.update({
-      content: '',
-      embeds: [card.embed],
-      components: card.components,
+    await createAndAnnouncePullRequest({
+      interaction,
+      guildConfig,
+      repoConfig,
+      branchName: branchConfig.branchName,
+      targetBranch: branchConfig.targetBranch,
+      gitHubService: userGitHubService,
     });
     return;
   }
